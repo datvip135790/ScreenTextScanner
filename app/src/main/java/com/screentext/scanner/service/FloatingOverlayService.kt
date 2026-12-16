@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.IBinder
@@ -49,6 +50,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     private var redFrameOverlay: RedFrameOverlay? = null
 
     private var isManualModeUi: Boolean = false
+    private var isAutoScanUi: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -308,7 +310,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             val scrollModeLabel = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
                 "↔️ Chuyển sang Vuốt trang ngang"
             } else {
-                "↕️ Chuyển sang Cuộn dọc liên tục"
+                "↕️ Chuyển sang Cuộn dọc đều + Bôi đen"
             }
             menu.addView(createMenuRow(scrollModeLabel) {
                 prefs.swipeDirection = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
@@ -425,7 +427,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             } else {
                 bubbleContainer?.visibility = View.VISIBLE
                 bubbleContainer?.alpha = if (isManualModeUi) MANUAL_SHUTTER_ALPHA else 1f
-                if (isManualModeUi) {
+                if (isManualModeUi || isAutoScanUi) {
                     redFrameOverlay?.setHiddenForCapture(false)
                 }
             }
@@ -439,20 +441,57 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
 
     override fun onScanProgress(isScanning: Boolean, pageCount: Int, message: String) {
         mainHandler.post {
+            isAutoScanUi = isScanning
             if (isManualModeUi) return@post
             if (isScanning) {
+                if (prefs.useFixedRegion || prefs.showLiveHighlight) {
+                    redFrameOverlay?.show(showRedBorder = prefs.useFixedRegion)
+                    redFrameOverlay?.refreshRegion()
+                }
                 logoIcon?.setImageResource(R.drawable.ic_scanner_logo)
                 logoCircle?.background = createCircleBackground(COLOR_SCANNING)
                 bubbleContainer?.alpha = 1f
                 badgeText?.visibility = View.VISIBLE
                 badgeText?.text = pageCount.toString()
             } else {
+                redFrameOverlay?.dismiss()
                 logoIcon?.setImageResource(R.drawable.ic_scanner_logo)
                 logoCircle?.background = createCircleBackground(COLOR_IDLE)
                 bubbleContainer?.alpha = 1f
                 badgeText?.visibility = View.GONE
             }
             updateNotification(message)
+        }
+    }
+
+    override fun onHighlightLines(screenRects: List<Rect>, clipToFrame: Boolean) {
+        val runHighlight = Runnable {
+            if (screenRects.isEmpty()) {
+                redFrameOverlay?.clearHighlights()
+                return@Runnable
+            }
+            if (isAutoScanUi || isManualModeUi) {
+                redFrameOverlay?.show(showRedBorder = isManualModeUi || prefs.useFixedRegion)
+                redFrameOverlay?.showHighlights(screenRects, clipToFrame)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runHighlight.run()
+        } else {
+            mainHandler.post(runHighlight)
+        }
+    }
+
+    override fun onAnimateHighlightScroll(deltaY: Float, durationMs: Long) {
+        val runAnim = Runnable {
+            if (isAutoScanUi) {
+                redFrameOverlay?.animateHighlightsScroll(deltaY, durationMs)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runAnim.run()
+        } else {
+            mainHandler.post(runAnim)
         }
     }
 

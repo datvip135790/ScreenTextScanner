@@ -5,13 +5,13 @@ import android.graphics.Rect
 import android.graphics.RectF
 
 enum class SwipeDirection(val key: String, val label: String) {
+    BOTTOM_TO_TOP("bottom_to_top", "Cuộn dọc đều + Tự bôi đen (như lăn chuột)"),
     RIGHT_TO_LEFT("right_to_left", "Vuốt ngang sang trang phải (kéo phải → trái)"),
-    LEFT_TO_RIGHT("left_to_right", "Vuốt ngang sang trang trái (kéo trái → phải)"),
-    BOTTOM_TO_TOP("bottom_to_top", "Cuộn dọc xuống liên tục (tự lọc dòng trùng)");
+    LEFT_TO_RIGHT("left_to_right", "Vuốt ngang sang trang trái (kéo trái → phải)");
 
     companion object {
         fun fromKey(key: String?): SwipeDirection =
-            entries.firstOrNull { it.key == key } ?: RIGHT_TO_LEFT
+            entries.firstOrNull { it.key == key } ?: BOTTOM_TO_TOP
     }
 }
 
@@ -56,8 +56,65 @@ class ScannerPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.key).apply()
 
     var swipeDelayMs: Long
-        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 900L).coerceIn(400L, 3000L)
-        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(400L, 3000L)).apply()
+        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 400L).coerceIn(150L, 3000L)
+        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(150L, 3000L)).apply()
+
+    /**
+     * Smooth vertical scroll speed level: 1 (rất chậm, đều) .. 10 (nhanh). Default = 4.
+     */
+    var scrollSpeedLevel: Int
+        get() = prefs.getInt(KEY_SCROLL_SPEED_LEVEL, 4).coerceIn(1, 10)
+        set(value) = prefs.edit().putInt(KEY_SCROLL_SPEED_LEVEL, value.coerceIn(1, 10)).apply()
+
+    /**
+     * Automatically slows/matches vertical scroll speed to actual OCR processing time.
+     */
+    var autoMatchOcrSpeed: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MATCH_OCR_SPEED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MATCH_OCR_SPEED, value).apply()
+
+    /**
+     * Show live translucent text highlights ("bôi đen") over recognized lines while scanning.
+     */
+    var showLiveHighlight: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_LIVE_HIGHLIGHT, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_LIVE_HIGHLIGHT, value).apply()
+
+    /**
+     * Converts scrollSpeedLevel (1..10) to smooth drag duration (ms) like steady mouse-wheel scrolling.
+     * Slower level -> longer drag duration (slower steady glide).
+     */
+    fun getVerticalDragDurationMs(lastOcrDurationMs: Long): Long {
+        val baseMs = when (scrollSpeedLevel) {
+            1 -> 1800L
+            2 -> 1550L
+            3 -> 1300L
+            4 -> 1100L
+            5 -> 950L
+            6 -> 820L
+            7 -> 700L
+            8 -> 600L
+            9 -> 500L
+            else -> 420L
+        }
+        return if (autoMatchOcrSpeed) {
+            maxOf(baseMs, (lastOcrDurationMs * 2.8).toLong().coerceIn(700L, 2200L))
+        } else {
+            baseMs
+        }
+    }
+
+    /**
+     * Scroll step fraction of scan region height (smaller step at slow speed for smoother rolling).
+     */
+    fun getVerticalScrollStepFraction(): Float {
+        return when {
+            scrollSpeedLevel <= 2 -> 0.48f
+            scrollSpeedLevel <= 5 -> 0.56f
+            scrollSpeedLevel <= 8 -> 0.64f
+            else -> 0.70f
+        }
+    }
 
     var includePageHeaders: Boolean
         get() = prefs.getBoolean(KEY_INCLUDE_PAGE_HEADERS, false)
@@ -124,6 +181,9 @@ class ScannerPrefs(context: Context) {
         private const val KEY_SCAN_MODE = "scan_mode"
         private const val KEY_OCR_LANGUAGE = "ocr_language"
         private const val KEY_SWIPE_DELAY_MS = "swipe_delay_ms"
+        private const val KEY_SCROLL_SPEED_LEVEL = "scroll_speed_level"
+        private const val KEY_AUTO_MATCH_OCR_SPEED = "auto_match_ocr_speed"
+        private const val KEY_SHOW_LIVE_HIGHLIGHT = "show_live_highlight"
         private const val KEY_INCLUDE_PAGE_HEADERS = "include_page_headers_v2"
         private const val KEY_REGION_LEFT = "region_left"
         private const val KEY_REGION_TOP = "region_top"

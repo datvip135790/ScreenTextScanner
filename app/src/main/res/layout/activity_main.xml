@@ -24,7 +24,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Tự động quét: chạm logo để chạy (đỏ), chạm 1 lần nữa để dừng hẳn &amp; lưu .txt. Nhấn giữ logo để bật Chế độ chụp liên tục (khung viền đỏ + nút chụp mờ, bấm nút Giảm âm lượng để thoát &amp; lưu .txt)."
+            android:text="Mọi chế độ (cuộn dọc, vuốt ngang, chụp liên tục): chỉ cần bấm nút Giảm âm lượng là dừng ngay lập tức và lưu file .txt. Nhấn giữ logo nổi để chỉnh khung 4 viền đỏ hoặc chuyển chế độ."
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
@@ -244,7 +244,50 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Độ trễ chờ sau mỗi lần vuốt"
+                        android:text="Tốc độ lăn cuộn dọc (như lăn chuột)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:id="@+id/tvScrollSpeedValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Mức 4 (Vừa đều)"
+                        android:textColor="@color/brand_primary"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/sliderScrollSpeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:stepSize="1"
+                    android:valueFrom="1"
+                    android:valueTo="10" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchAutoMatchSpeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Tự căn tốc độ lăn khớp với tốc độ quét OCR" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchLiveHighlight"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Tự bôi màu (highlight) từng dòng chữ đang quét" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Độ trễ nghỉ giữa mỗi nhịp"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp" />
 
@@ -252,7 +295,7 @@
                         android:id="@+id/tvDelayValue"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="900 ms"
+                        android:text="400 ms"
                         android:textColor="@color/brand_primary"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -261,8 +304,8 @@
                     android:id="@+id/sliderDelay"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:stepSize="100"
-                    android:valueFrom="400"
+                    android:stepSize="50"
+                    android:valueFrom="150"
                     android:valueTo="2500" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch

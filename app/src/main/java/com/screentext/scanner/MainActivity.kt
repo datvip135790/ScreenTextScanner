@@ -197,9 +197,31 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
+        // Smooth vertical scroll speed slider (1..10)
+        binding.sliderScrollSpeed.value = prefs.scrollSpeedLevel.toFloat().coerceIn(1f, 10f)
+        binding.tvScrollSpeedValue.text = formatScrollSpeedLabel(prefs.scrollSpeedLevel)
+        binding.sliderScrollSpeed.addOnChangeListener { _, value, _ ->
+            val level = value.toInt().coerceIn(1, 10)
+            prefs.scrollSpeedLevel = level
+            binding.tvScrollSpeedValue.text = formatScrollSpeedLabel(level)
+        }
+
+        // Auto-match scroll speed to OCR switch
+        binding.switchAutoMatchSpeed.isChecked = prefs.autoMatchOcrSpeed
+        binding.switchAutoMatchSpeed.setOnCheckedChangeListener { _, isChecked ->
+            prefs.autoMatchOcrSpeed = isChecked
+        }
+
+        // Live text highlight ("bôi đen") switch
+        binding.switchLiveHighlight.isChecked = prefs.showLiveHighlight
+        binding.switchLiveHighlight.setOnCheckedChangeListener { _, isChecked ->
+            prefs.showLiveHighlight = isChecked
+        }
+
         // Swipe delay slider
-        binding.sliderDelay.value = prefs.swipeDelayMs.toFloat().coerceIn(400f, 2500f)
-        binding.tvDelayValue.text = "${prefs.swipeDelayMs} ms"
+        val initialDelay = ((prefs.swipeDelayMs / 50L) * 50L).toFloat().coerceIn(150f, 2500f)
+        binding.sliderDelay.value = initialDelay
+        binding.tvDelayValue.text = "${initialDelay.toLong()} ms"
         binding.sliderDelay.addOnChangeListener { _, value, _ ->
             val ms = value.toLong()
             prefs.swipeDelayMs = ms
@@ -257,6 +279,16 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
         binding.tvRegionSummary.text = prefs.getRegionSummary()
 
         refreshHistoryList()
+    }
+
+    private fun formatScrollSpeedLabel(level: Int): String {
+        val desc = when {
+            level <= 2 -> "Rất chậm"
+            level <= 5 -> "Vừa đều"
+            level <= 8 -> "Khá nhanh"
+            else -> "Nhanh"
+        }
+        return "Mức $level ($desc)"
     }
 
     private fun refreshHistoryList() {
