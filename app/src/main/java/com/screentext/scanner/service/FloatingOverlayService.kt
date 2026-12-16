@@ -29,6 +29,7 @@ import com.screentext.scanner.R
 import com.screentext.scanner.data.ExportResult
 import com.screentext.scanner.data.ScannerPrefs
 import com.screentext.scanner.data.SwipeDirection
+import com.screentext.scanner.ui.RedFrameOverlay
 import com.screentext.scanner.ui.RegionSelectorOverlay
 import kotlin.math.abs
 
@@ -45,14 +46,16 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     private var badgeText: TextView? = null
     private var quickMenuView: View? = null
     private var regionOverlay: RegionSelectorOverlay? = null
-    private var lastTapTimeMs: Long = 0L
-    private var pendingSingleTapRunnable: Runnable? = null
+    private var redFrameOverlay: RedFrameOverlay? = null
+
+    private var isManualModeUi: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         prefs = ScannerPrefs(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        redFrameOverlay = RedFrameOverlay(this)
 
         startForeground(NOTIFICATION_ID, buildNotification("Logo quét đang bật — chạm để bắt đầu"))
         ScannerAccessibilityService.addListener(this)
@@ -60,8 +63,9 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_OPEN_REGION_SELECTOR) {
-            openRegionSelector()
+        when (intent?.action) {
+            ACTION_OPEN_REGION_SELECTOR -> openRegionSelector(forManualCapture = false)
+            ACTION_START_MANUAL_CAPTURE -> startManualCaptureFlow()
         }
         return START_STICKY
     }
@@ -72,6 +76,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         isRunning = false
         ScannerAccessibilityService.removeListener(this)
         regionOverlay?.dismiss()
+        redFrameOverlay?.dismiss()
         dismissQuickMenu()
         bubbleContainer?.let {
             try {
@@ -228,28 +233,35 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             return
         }
 
-        if (!accessibility.isScanning) {
-            // Idle: single tap starts scanning immediately (no Toast so it never appears in OCR)
-            accessibility.startScanning()
+        // 1. In Manual Continuous Capture Mode: 1 tap = take 1 clean shot inside the red frame
+        if (accessibility.isManualCaptureMode) {
+            accessibility.captureManualShot()
             return
         }
 
-        // Scanning or Paused: double-tap stops & saves; single-tap pauses/resumes
-        val now = System.currentTimeMillis()
-        if (now - lastTapTimeMs <= DOUBLE_TAP_WINDOW_MS) {
-            lastTapTimeMs = 0L
-            pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingSingleTapRunnable = null
-            accessibility.stopScanning("Đã dừng & lưu file")
+        // 2. In Auto-Scan Mode: 1 tap when red = STOP immediately & save .txt; 1 tap when green = START
+        if (accessibility.isScanning) {
+            accessibility.stopScanning("Đã dừng quét & lưu file")
         } else {
-            lastTapTimeMs = now
-            val runnable = Runnable {
-                pendingSingleTapRunnable = null
-                accessibility.togglePause()
-            }
-            pendingSingleTapRunnable = runnable
-            mainHandler.postDelayed(runnable, DOUBLE_TAP_WINDOW_MS)
+            accessibility.startScanning()
         }
+    }
+
+    private fun startManualCaptureFlow() {
+        val accessibility = ScannerAccessibilityService.instance
+        if (accessibility == null) {
+            Toast.makeText(
+                this,
+                "Vui lòng bật Dịch vụ Trợ năng cho ScreenTextScanner trong Cài đặt!",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            return
+        }
+        openRegionSelector(forManualCapture = true)
     }
 
     private fun toggleQuickMenu() {
@@ -257,6 +269,9 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             dismissQuickMenu()
             return
         }
+
+        val accessibility = ScannerAccessibilityService.instance
+        val inManualMode = accessibility?.isManualCaptureMode == true
 
         val dp = resources.displayMetrics.density
         val menu = LinearLayout(this).apply {
@@ -270,39 +285,55 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             setPadding(pad, pad, pad, pad)
         }
 
-        menu.addView(createMenuRow("📐 Căn chỉnh vùng quét") {
-            dismissQuickMenu()
-            openRegionSelector()
-        })
-
-        val scrollModeLabel = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
-            "↔️ Chuyển sang Vuốt trang ngang"
+        if (inManualMode) {
+            menu.addView(createMenuRow("📐 Chỉnh lại khung viền đỏ") {
+                dismissQuickMenu()
+                openRegionSelector(forManualCapture = true, alreadyInManualMode = true)
+            })
+            menu.addView(createMenuRow("💾 Thoát & lưu file .txt") {
+                dismissQuickMenu()
+                accessibility?.finishManualCaptureMode()
+            })
         } else {
-            "↕️ Chuyển sang Cuộn dọc liên tục"
-        }
-        menu.addView(createMenuRow(scrollModeLabel) {
-            prefs.swipeDirection = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
-                SwipeDirection.RIGHT_TO_LEFT
+            menu.addView(createMenuRow("📷 Chế độ chụp liên tục (khung đỏ)") {
+                dismissQuickMenu()
+                startManualCaptureFlow()
+            })
+
+            menu.addView(createMenuRow("📐 Căn chỉnh vùng quét") {
+                dismissQuickMenu()
+                openRegionSelector(forManualCapture = false)
+            })
+
+            val scrollModeLabel = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
+                "↔️ Chuyển sang Vuốt trang ngang"
             } else {
-                SwipeDirection.BOTTOM_TO_TOP
+                "↕️ Chuyển sang Cuộn dọc liên tục"
             }
-            dismissQuickMenu()
-        })
+            menu.addView(createMenuRow(scrollModeLabel) {
+                prefs.swipeDirection = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
+                    SwipeDirection.RIGHT_TO_LEFT
+                } else {
+                    SwipeDirection.BOTTOM_TO_TOP
+                }
+                dismissQuickMenu()
+            })
 
-        val toggleLabel = if (prefs.useFixedRegion) {
-            "🔲 Chuyển sang Toàn màn hình"
-        } else {
-            "🎯 Bật Quét vùng cố định"
+            val toggleLabel = if (prefs.useFixedRegion) {
+                "🔲 Chuyển sang Toàn màn hình"
+            } else {
+                "🎯 Bật Quét vùng cố định"
+            }
+            menu.addView(createMenuRow(toggleLabel) {
+                prefs.useFixedRegion = !prefs.useFixedRegion
+                dismissQuickMenu()
+            })
+
+            menu.addView(createMenuRow("✖ Ẩn logo nổi") {
+                dismissQuickMenu()
+                stopSelf()
+            })
         }
-        menu.addView(createMenuRow(toggleLabel) {
-            prefs.useFixedRegion = !prefs.useFixedRegion
-            dismissQuickMenu()
-        })
-
-        menu.addView(createMenuRow("✖ Ẩn logo nổi") {
-            dismissQuickMenu()
-            stopSelf()
-        })
 
         val bParams = bubbleParams
         val menuParams = WindowManager.LayoutParams(
@@ -352,20 +383,52 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         quickMenuView = null
     }
 
-    private fun openRegionSelector() {
+    private fun openRegionSelector(
+        forManualCapture: Boolean,
+        alreadyInManualMode: Boolean = false
+    ) {
         bubbleContainer?.visibility = View.INVISIBLE
+        redFrameOverlay?.setHiddenForCapture(true)
         regionOverlay?.dismiss()
-        regionOverlay = RegionSelectorOverlay(this) {
-            bubbleContainer?.visibility = View.VISIBLE
-            regionOverlay = null
-        }
+
+        regionOverlay = RegionSelectorOverlay(
+            context = this,
+            forManualCapture = forManualCapture,
+            onSaved = {
+                regionOverlay = null
+                bubbleContainer?.visibility = View.VISIBLE
+                if (forManualCapture) {
+                    redFrameOverlay?.show()
+                    redFrameOverlay?.refreshRegion()
+                    if (!alreadyInManualMode) {
+                        ScannerAccessibilityService.instance?.startManualCaptureMode()
+                    }
+                }
+            },
+            onDismissed = {
+                regionOverlay = null
+                bubbleContainer?.visibility = View.VISIBLE
+                if (alreadyInManualMode && isManualModeUi) {
+                    redFrameOverlay?.setHiddenForCapture(false)
+                }
+            }
+        )
         regionOverlay?.show()
     }
 
     override fun onOverlayVisibilityRequest(hidden: Boolean) {
         val applyVisibility = {
-            bubbleContainer?.visibility = if (hidden) View.GONE else View.VISIBLE
-            bubbleContainer?.alpha = if (hidden) 0f else 1f
+            if (hidden) {
+                bubbleContainer?.visibility = View.GONE
+                bubbleContainer?.alpha = 0f
+                redFrameOverlay?.setHiddenForCapture(true)
+            } else {
+                bubbleContainer?.visibility = View.VISIBLE
+                bubbleContainer?.alpha = if (isManualModeUi) MANUAL_SHUTTER_ALPHA else 1f
+                if (isManualModeUi) {
+                    redFrameOverlay?.setHiddenForCapture(false)
+                }
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             applyVisibility()
@@ -374,18 +437,47 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         }
     }
 
-    override fun onScanProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {
+    override fun onScanProgress(isScanning: Boolean, pageCount: Int, message: String) {
         mainHandler.post {
+            if (isManualModeUi) return@post
             if (isScanning) {
-                val color = if (isPaused) COLOR_PAUSED else COLOR_SCANNING
-                logoCircle?.background = createCircleBackground(color)
+                logoIcon?.setImageResource(R.drawable.ic_scanner_logo)
+                logoCircle?.background = createCircleBackground(COLOR_SCANNING)
+                bubbleContainer?.alpha = 1f
                 badgeText?.visibility = View.VISIBLE
-                badgeText?.text = if (isPaused) "⏸" else pageCount.toString()
+                badgeText?.text = pageCount.toString()
             } else {
+                logoIcon?.setImageResource(R.drawable.ic_scanner_logo)
                 logoCircle?.background = createCircleBackground(COLOR_IDLE)
+                bubbleContainer?.alpha = 1f
                 badgeText?.visibility = View.GONE
             }
             updateNotification(message)
+        }
+    }
+
+    override fun onManualCaptureStateChanged(active: Boolean, shotCount: Int, isSaving: Boolean) {
+        mainHandler.post {
+            isManualModeUi = active
+            if (active) {
+                redFrameOverlay?.show()
+                redFrameOverlay?.refreshRegion()
+                logoIcon?.setImageResource(R.drawable.ic_camera_shutter)
+                logoCircle?.background = createCircleBackground(
+                    if (isSaving) COLOR_IDLE else COLOR_MANUAL_SHUTTER
+                )
+                bubbleContainer?.alpha = MANUAL_SHUTTER_ALPHA
+                badgeText?.visibility = View.VISIBLE
+                badgeText?.text = if (isSaving) "…" else shotCount.toString()
+                updateNotification("Chụp liên tục ($shotCount ảnh) — bấm Giảm âm lượng để thoát & lưu .txt")
+            } else {
+                redFrameOverlay?.dismiss()
+                logoIcon?.setImageResource(R.drawable.ic_scanner_logo)
+                logoCircle?.background = createCircleBackground(COLOR_IDLE)
+                bubbleContainer?.alpha = 1f
+                badgeText?.visibility = View.GONE
+                updateNotification("Logo quét đang bật — chạm để bắt đầu")
+            }
         }
     }
 
@@ -444,12 +536,13 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         private const val CHANNEL_ID = "screen_text_scanner_channel"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_OPEN_REGION_SELECTOR = "com.screentext.scanner.OPEN_REGION_SELECTOR"
+        private const val ACTION_START_MANUAL_CAPTURE = "com.screentext.scanner.START_MANUAL_CAPTURE"
 
-        private const val DOUBLE_TAP_WINDOW_MS = 450L
+        private const val MANUAL_SHUTTER_ALPHA = 0.42f
 
         private val COLOR_IDLE = Color.parseColor("#00897B")
         private val COLOR_SCANNING = Color.parseColor("#E53935")
-        private val COLOR_PAUSED = Color.parseColor("#FB8C00")
+        private val COLOR_MANUAL_SHUTTER = Color.parseColor("#37474F")
 
         @Volatile
         var isRunning: Boolean = false
@@ -467,6 +560,13 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         fun openRegionSelector(context: Context) {
             val intent = Intent(context, FloatingOverlayService::class.java).apply {
                 action = ACTION_OPEN_REGION_SELECTOR
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun startManualCapture(context: Context) {
+            val intent = Intent(context, FloatingOverlayService::class.java).apply {
+                action = ACTION_START_MANUAL_CAPTURE
             }
             context.startForegroundService(intent)
         }

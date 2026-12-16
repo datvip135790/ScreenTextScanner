@@ -10,7 +10,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Toast
 import com.screentext.scanner.data.ScannerPrefs
 
 /**
@@ -19,6 +18,8 @@ import com.screentext.scanner.data.ScannerPrefs
  */
 class RegionSelectorOverlay(
     private val context: Context,
+    private val forManualCapture: Boolean = false,
+    private val onSaved: () -> Unit = {},
     private val onDismissed: () -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -54,24 +55,29 @@ class RegionSelectorOverlay(
         val btnCancel = createActionButton("Hủy", Color.parseColor("#546E7A")) {
             dismiss()
         }
-        val btnFull = createActionButton("Toàn màn hình", Color.parseColor("#FF8F00")) {
-            prefs.useFixedRegion = false
-            Toast.makeText(context, "Đã chuyển sang quét toàn màn hình", Toast.LENGTH_SHORT).show()
-            dismiss()
-        }
-        val btnSave = createActionButton("Lưu vùng này", Color.parseColor("#00897B")) {
-            prefs.setNormalizedRegion(overlayView.getNormalizedRegion())
-            prefs.useFixedRegion = true
-            Toast.makeText(context, "Đã lưu vùng quét cố định", Toast.LENGTH_SHORT).show()
-            dismiss()
-        }
 
         val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = (4 * dp).toInt()
             marginEnd = (4 * dp).toInt()
         }
         buttonBar.addView(btnCancel, lp)
-        buttonBar.addView(btnFull, lp)
+
+        if (!forManualCapture) {
+            val btnFull = createActionButton("Toàn màn hình", Color.parseColor("#FF8F00")) {
+                prefs.useFixedRegion = false
+                dismiss()
+            }
+            buttonBar.addView(btnFull, lp)
+        }
+
+        val saveLabel = if (forManualCapture) "Xác nhận khung đỏ" else "Lưu vùng này"
+        val saveColor = if (forManualCapture) Color.parseColor("#D32F2F") else Color.parseColor("#00897B")
+        val btnSave = createActionButton(saveLabel, saveColor) {
+            prefs.setNormalizedRegion(overlayView.getNormalizedRegion())
+            prefs.useFixedRegion = true
+            dismissInternal(notifyDismissed = false)
+            onSaved()
+        }
         buttonBar.addView(btnSave, lp)
 
         val barParams = FrameLayout.LayoutParams(
@@ -107,13 +113,19 @@ class RegionSelectorOverlay(
     }
 
     fun dismiss() {
+        dismissInternal(notifyDismissed = true)
+    }
+
+    private fun dismissInternal(notifyDismissed: Boolean) {
         val view = rootView ?: return
         rootView = null
         try {
             windowManager.removeView(view)
         } catch (_: Exception) {
         }
-        onDismissed()
+        if (notifyDismissed) {
+            onDismissed()
+        }
     }
 
     private fun createActionButton(text: String, bgColor: Int, onClick: () -> Unit): Button {

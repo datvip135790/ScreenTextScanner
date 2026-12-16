@@ -2,6 +2,7 @@ package com.screentext.scanner.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
@@ -16,6 +17,56 @@ data class ExportResult(
     val pageCount: Int,
     val charCount: Int
 )
+
+/**
+ * Progressive single-.txt file writer used during manual continuous capture:
+ * every captured shot updates the exact same .txt file (both internal history and Documents/).
+ */
+class LiveTxtSession(
+    private val context: Context,
+    val fileName: String,
+    val internalFile: File,
+    private val publicUri: Uri?,
+    val publicDisplayPath: String
+) {
+    @Synchronized
+    fun writeContent(content: String) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        internalFile.writeBytes(bytes)
+        if (publicUri != null) {
+            try {
+                context.contentResolver.openOutputStream(publicUri, "wt")?.use { out ->
+                    out.write(bytes)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Synchronized
+    fun deleteIfEmpty() {
+        try {
+            if (internalFile.exists()) internalFile.delete()
+        } catch (_: Exception) {
+        }
+        if (publicUri != null) {
+            try {
+                context.contentResolver.delete(publicUri, null, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun toExportResult(pageCount: Int, charCount: Int): ExportResult {
+        return ExportResult(
+            fileName = fileName,
+            internalFile = internalFile,
+            publicDisplayPath = publicDisplayPath,
+            pageCount = pageCount,
+            charCount = charCount
+        )
+    }
+}
 
 object TextExporter {
 
@@ -158,6 +209,42 @@ object TextExporter {
             publicDisplayPath = publicPath,
             pageCount = pages.size,
             charCount = content.length
+        )
+    }
+
+    fun createLiveSession(context: Context): LiveTxtSession {
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = "scan_$timestamp.txt"
+
+        val internalDir = getHistoryDir(context)
+        val internalFile = File(internalDir, fileName)
+
+        var publicUri: Uri? = null
+        var publicPath = internalFile.absolutePath
+        try {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOCUMENTS}/$PUBLIC_SUBDIR"
+                )
+            }
+            val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
+            if (uri != null) {
+                publicUri = uri
+                publicPath = "Documents/$PUBLIC_SUBDIR/$fileName"
+            }
+        } catch (_: Exception) {
+        }
+
+        return LiveTxtSession(
+            context = context.applicationContext,
+            fileName = fileName,
+            internalFile = internalFile,
+            publicUri = publicUri,
+            publicDisplayPath = publicPath
         )
     }
 

@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,6 +22,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.screentext.scanner.data.ExportResult
+import com.screentext.scanner.data.LiveTxtSession
 import com.screentext.scanner.data.OcrLanguage
 import com.screentext.scanner.data.ScanMode
 import com.screentext.scanner.data.ScannerPrefs
@@ -32,8 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,7 +48,8 @@ class ScannerAccessibilityService : AccessibilityService() {
 
     interface ScanListener {
         fun onOverlayVisibilityRequest(hidden: Boolean) {}
-        fun onScanProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {}
+        fun onScanProgress(isScanning: Boolean, pageCount: Int, message: String) {}
+        fun onManualCaptureStateChanged(active: Boolean, shotCount: Int, isSaving: Boolean) {}
         fun onScanFinished(result: ExportResult?, reason: String) {}
     }
 
@@ -59,13 +62,6 @@ class ScannerAccessibilityService : AccessibilityService() {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
-    private fun getActiveRecognizer(): TextRecognizer {
-        return when (prefs.ocrLanguage) {
-            OcrLanguage.CHINESE -> chineseRecognizer
-            OcrLanguage.LATIN -> latinRecognizer
-        }
-    }
-
     private lateinit var prefs: ScannerPrefs
     private var scanJob: Job? = null
 
@@ -74,11 +70,32 @@ class ScannerAccessibilityService : AccessibilityService() {
         private set
 
     @Volatile
-    var isPaused: Boolean = false
+    private var currentPageCount: Int = 0
+
+    // --- Manual Continuous Capture Mode state ---
+    @Volatile
+    var isManualCaptureMode: Boolean = false
         private set
 
     @Volatile
-    private var currentPageCount: Int = 0
+    private var isTakingManualShot: Boolean = false
+
+    @Volatile
+    private var manualShotCount: Int = 0
+
+    private var lastManualScreenshotMs: Long = 0L
+    private var manualLiveSession: LiveTxtSession? = null
+    private var manualOcrChannel: Channel<Bitmap>? = null
+    private var manualOcrWorkerJob: Job? = null
+    private val manualMergedLines = mutableListOf<String>()
+    private val manualRawPages = mutableListOf<String>()
+
+    private fun getActiveRecognizer(): TextRecognizer {
+        return when (prefs.ocrLanguage) {
+            OcrLanguage.CHINESE -> chineseRecognizer
+            OcrLanguage.LATIN -> latinRecognizer
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -90,12 +107,32 @@ class ScannerAccessibilityService : AccessibilityService() {
         // Scanning is triggered explicitly by the user via the floating logo.
     }
 
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null &&
+            isManualCaptureMode &&
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                finishManualCaptureMode()
+            }
+            // Consume both ACTION_DOWN and ACTION_UP so volume slider does not pop up
+            return true
+        }
+        return super.onKeyEvent(event)
+    }
+
     override fun onInterrupt() {
         stopScanning("Dịch vụ trợ năng bị gián đoạn")
+        if (isManualCaptureMode) {
+            finishManualCaptureMode()
+        }
     }
 
     override fun onDestroy() {
         stopScanning("Dịch vụ đã dừng")
+        if (isManualCaptureMode) {
+            finishManualCaptureMode()
+        }
         latinRecognizer.close()
         chineseRecognizer.close()
         serviceScope.cancel()
@@ -105,10 +142,16 @@ class ScannerAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    // =========================================================================
+    // AUTO-SCAN MODE (single tap to start, single tap to stop & save immediately)
+    // =========================================================================
+
     fun startScanning() {
         if (isScanning) return
+        if (isManualCaptureMode) {
+            finishManualCaptureMode()
+        }
         isScanning = true
-        isPaused = false
         currentPageCount = 0
 
         scanJob = serviceScope.launch {
@@ -119,26 +162,20 @@ class ScannerAccessibilityService : AccessibilityService() {
 
             try {
                 val regionLabel = if (prefs.useFixedRegion) "vùng cố định" else "toàn màn hình"
-                notifyProgress(true, false, 0, "Bắt đầu quét ($regionLabel)...")
+                notifyProgress(true, 0, "Bắt đầu quét ($regionLabel)...")
                 var previousSignature: IntArray? = null
                 var previousAccessibilityText: String? = null
                 var unchangedSinceMs: Long? = null
                 var lastScreenshotStartMs = 0L
 
                 while (isActive && isScanning) {
-                    while (isActive && isScanning && isPaused) {
-                        delay(150L)
-                    }
-                    if (!isActive || !isScanning) break
-
                     val mode = prefs.scanMode
                     val direction = prefs.swipeDirection
 
                     if (mode == ScanMode.OCR) {
-                        // Respect Android 11+ ~1000ms screenshot interval without wasting extra time
                         if (lastScreenshotStartMs > 0L) {
-                            val elapsedSinceCapture = System.currentTimeMillis() - lastScreenshotStartMs
-                            val waitNeeded = MIN_SCREENSHOT_INTERVAL_MS - elapsedSinceCapture
+                            val elapsed = System.currentTimeMillis() - lastScreenshotStartMs
+                            val waitNeeded = MIN_SCREENSHOT_INTERVAL_MS - elapsed
                             if (waitNeeded > 0L) {
                                 delay(waitNeeded)
                             }
@@ -155,7 +192,6 @@ class ScannerAccessibilityService : AccessibilityService() {
                         val cropRect = prefs.getPixelRegion(fullBitmap.width, fullBitmap.height)
                         val croppedBitmap = cropBitmapSafe(fullBitmap, cropRect)
 
-                        // Compute similarity signature on the scanned area (or middle 80% if full screen)
                         val compareBitmap = if (prefs.useFixedRegion) {
                             croppedBitmap
                         } else {
@@ -202,9 +238,8 @@ class ScannerAccessibilityService : AccessibilityService() {
                                     }
                                     break
                                 } else {
-                                    // Retry scrolling in case content was still loading
                                     performSwipe(direction)
-                                    delay(350L)
+                                    delay(500L)
                                     continue
                                 }
                             }
@@ -213,40 +248,28 @@ class ScannerAccessibilityService : AccessibilityService() {
                         unchangedSinceMs = null
                         previousSignature = currentSignature
 
-                        // Run OCR in parallel while performing the next scroll/swipe for maximum speed!
-                        val ocrDeferred = async(Dispatchers.Default) {
-                            try {
-                                runOcrOnBitmap(croppedBitmap)
-                            } finally {
-                                croppedBitmap.recycle()
+                        // Complete OCR fully BEFORE scrolling so every screen is captured reliably
+                        val pageText = try {
+                            withContext(Dispatchers.Default) {
+                                runOcrOnBitmap(croppedBitmap, getActiveRecognizer())
                             }
+                        } finally {
+                            croppedBitmap.recycle()
                         }
 
-                        // Check pause before swiping
-                        while (isActive && isScanning && isPaused) {
-                            delay(150L)
-                        }
-                        if (!isActive || !isScanning) {
-                            val lastPageText = ocrDeferred.await()
-                            appendPageText(pages, verticalMergedLines, lastPageText, isVerticalScroll)
-                            break
-                        }
-
-                        // Perform swipe/scroll immediately while OCR is running
-                        val swiped = performSwipe(direction)
-
-                        // Collect OCR result (usually already finished by now)
-                        val pageText = ocrDeferred.await()
                         appendPageText(pages, verticalMergedLines, pageText, isVerticalScroll)
                         currentPageCount++
-                        notifyProgress(true, isPaused, currentPageCount, "Đã quét màn $currentPageCount")
+                        notifyProgress(true, currentPageCount, "Đã quét màn $currentPageCount")
 
+                        if (!isActive || !isScanning) break
+
+                        val swiped = performSwipe(direction)
                         if (!swiped) {
                             stopReason = "Không thể thực hiện thao tác cuộn/vuốt"
                             break
                         }
 
-                        // Wait user-configured settle delay after swipe animation
+                        // Let scrolling animation settle fully before capturing the next screen
                         delay(prefs.swipeDelayMs)
                     } else {
                         // Accessibility Node Tree Mode
@@ -268,7 +291,7 @@ class ScannerAccessibilityService : AccessibilityService() {
                                 break
                             } else {
                                 performSwipe(direction)
-                                delay(400L)
+                                delay(500L)
                                 continue
                             }
                         }
@@ -278,12 +301,8 @@ class ScannerAccessibilityService : AccessibilityService() {
 
                         appendPageText(pages, verticalMergedLines, pageText, isVerticalScroll)
                         currentPageCount++
-                        notifyProgress(true, isPaused, currentPageCount, "Đã quét màn $currentPageCount")
+                        notifyProgress(true, currentPageCount, "Đã quét màn $currentPageCount")
 
-                        if (!isActive || !isScanning) break
-                        while (isActive && isScanning && isPaused) {
-                            delay(150L)
-                        }
                         if (!isActive || !isScanning) break
 
                         val swiped = performSwipe(direction)
@@ -295,12 +314,11 @@ class ScannerAccessibilityService : AccessibilityService() {
                     }
                 }
             } catch (_: CancellationException) {
-                stopReason = "Người dùng đã dừng quét"
+                stopReason = "Đã dừng quét & lưu file"
             } catch (e: Exception) {
                 stopReason = "Lỗi khi quét: ${e.message ?: "Không rõ"}"
             } finally {
                 isScanning = false
-                isPaused = false
                 notifyOverlayHidden(false)
 
                 val finalPages = if (isVerticalScroll && !prefs.includePageHeaders) {
@@ -326,36 +344,176 @@ class ScannerAccessibilityService : AccessibilityService() {
                 }
 
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    notifyProgress(false, false, currentPageCount, stopReason)
+                    notifyProgress(false, currentPageCount, stopReason)
                     notifyFinished(exportResult, stopReason)
                 }
             }
         }
     }
 
-    fun togglePause(): Boolean {
-        if (!isScanning) return false
-        isPaused = !isPaused
-        val msg = if (isPaused) {
-            "Tạm dừng ở trang $currentPageCount"
-        } else {
-            "Tiếp tục quét từ trang $currentPageCount..."
-        }
-        notifyProgress(true, isPaused, currentPageCount, msg)
-        return isPaused
-    }
-
-    fun stopScanning(reason: String = "Người dùng đã dừng quét") {
+    fun stopScanning(reason: String = "Đã dừng quét & lưu file") {
         if (!isScanning) return
         isScanning = false
-        isPaused = false
         scanJob?.cancel(CancellationException(reason))
     }
+
+    // =========================================================================
+    // MANUAL CONTINUOUS CAPTURE MODE (Red 4-border frame + Translucent shutter
+    // + Chinese OCR per shot -> live append to single .txt + Volume Down exit)
+    // =========================================================================
+
+    fun startManualCaptureMode() {
+        if (isScanning) {
+            stopScanning("Chuyển sang chế độ chụp liên tục")
+        }
+        if (isManualCaptureMode) return
+
+        isManualCaptureMode = true
+        isTakingManualShot = false
+        manualShotCount = 0
+        lastManualScreenshotMs = 0L
+        manualMergedLines.clear()
+        manualRawPages.clear()
+        manualLiveSession = null
+
+        val channel = Channel<Bitmap>(Channel.UNLIMITED)
+        manualOcrChannel = channel
+        manualOcrWorkerJob = serviceScope.launch(Dispatchers.Default) {
+            for (shotBitmap in channel) {
+                try {
+                    // Always use Chinese OCR (handles Chinese + English + numbers cleanly)
+                    // unless user explicitly switched to Latin mode
+                    val recognizer = getActiveRecognizer()
+                    val text = runOcrOnBitmap(shotBitmap, recognizer)
+                    shotBitmap.recycle()
+
+                    val session = manualLiveSession ?: withContext(Dispatchers.IO) {
+                        TextExporter.createLiveSession(this@ScannerAccessibilityService).also {
+                            manualLiveSession = it
+                        }
+                    }
+
+                    manualRawPages.add(text)
+                    TextExporter.mergeVerticalPageLines(manualMergedLines, text)
+
+                    val fullContent = if (prefs.includePageHeaders) {
+                        TextExporter.buildTextContent(manualRawPages, includePageHeaders = true)
+                    } else {
+                        manualMergedLines.joinToString("\n")
+                    }
+
+                    withContext(Dispatchers.IO) {
+                        session.writeContent(fullContent)
+                    }
+                } catch (_: Exception) {
+                    if (!shotBitmap.isRecycled) shotBitmap.recycle()
+                }
+            }
+        }
+
+        notifyManualState(active = true, shotCount = 0, isSaving = false)
+    }
+
+    fun captureManualShot() {
+        if (!isManualCaptureMode || isTakingManualShot) return
+        isTakingManualShot = true
+
+        serviceScope.launch {
+            try {
+                // Respect Android 11+ ~1000ms screenshot rate limit smoothly
+                if (lastManualScreenshotMs > 0L) {
+                    val elapsed = System.currentTimeMillis() - lastManualScreenshotMs
+                    val waitNeeded = MIN_SCREENSHOT_INTERVAL_MS - elapsed
+                    if (waitNeeded > 0L) {
+                        delay(waitNeeded)
+                    }
+                }
+                if (!isManualCaptureMode) return@launch
+
+                lastManualScreenshotMs = System.currentTimeMillis()
+                val fullBitmap = captureScreenBitmapWithRetry()
+                if (fullBitmap == null) return@launch
+
+                // Crop STRICTLY inside the user's 4 red borders
+                val cropRect = prefs.getFixedPixelRegion(fullBitmap.width, fullBitmap.height)
+                val croppedBitmap = cropBitmapSafe(fullBitmap, cropRect)
+                if (croppedBitmap !== fullBitmap) {
+                    fullBitmap.recycle()
+                }
+
+                manualShotCount++
+                notifyManualState(active = true, shotCount = manualShotCount, isSaving = false)
+
+                val sent = manualOcrChannel?.trySend(croppedBitmap)?.isSuccess == true
+                if (!sent && !croppedBitmap.isRecycled) {
+                    croppedBitmap.recycle()
+                }
+            } finally {
+                isTakingManualShot = false
+            }
+        }
+    }
+
+    fun finishManualCaptureMode() {
+        if (!isManualCaptureMode) return
+        isManualCaptureMode = false
+
+        notifyManualState(active = true, shotCount = manualShotCount, isSaving = true)
+
+        serviceScope.launch {
+            var exportResult: ExportResult? = null
+            try {
+                // Wait for any in-flight screenshot & queued OCR shots to finish completely
+                while (isTakingManualShot) {
+                    delay(60L)
+                }
+                manualOcrChannel?.close()
+                manualOcrWorkerJob?.join()
+
+                val session = manualLiveSession
+                if (session != null && manualRawPages.isNotEmpty()) {
+                    val finalContent = if (prefs.includePageHeaders) {
+                        TextExporter.buildTextContent(manualRawPages, includePageHeaders = true)
+                    } else {
+                        manualMergedLines.joinToString("\n")
+                    }
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        session.writeContent(finalContent)
+                    }
+                    exportResult = session.toExportResult(
+                        pageCount = manualRawPages.size,
+                        charCount = finalContent.length
+                    )
+                } else {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        session?.deleteIfEmpty()
+                    }
+                }
+            } finally {
+                manualLiveSession = null
+                manualOcrChannel = null
+                manualOcrWorkerJob = null
+                manualMergedLines.clear()
+                manualRawPages.clear()
+                manualShotCount = 0
+
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    notifyOverlayHidden(false)
+                    notifyManualState(active = false, shotCount = 0, isSaving = false)
+                    notifyFinished(exportResult, "Đã thoát chế độ chụp liên tục & lưu file .txt")
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // SCREEN CAPTURE, OCR, ACCESSIBILITY TEXT & GESTURES
+    // =========================================================================
 
     private suspend fun captureScreenBitmapWithRetry(): Bitmap? {
         for (attempt in 0 until 2) {
             notifyOverlayHidden(true)
-            delay(180L)
+            delay(OVERLAY_HIDE_DELAY_MS)
             val result = takeScreenshotOnce()
             notifyOverlayHidden(false)
 
@@ -414,10 +572,10 @@ class ScannerAccessibilityService : AccessibilityService() {
             )
         }
 
-    private suspend fun runOcrOnBitmap(bitmap: Bitmap): String =
+    private suspend fun runOcrOnBitmap(bitmap: Bitmap, recognizer: TextRecognizer): String =
         suspendCancellableCoroutine { cont ->
             val inputImage = InputImage.fromBitmap(bitmap, 0)
-            getActiveRecognizer().process(inputImage)
+            recognizer.process(inputImage)
                 .addOnSuccessListener { visionText ->
                     if (cont.isActive) {
                         cont.resume(formatVisionText(visionText))
@@ -447,7 +605,6 @@ class ScannerAccessibilityService : AccessibilityService() {
         val collected = mutableListOf<Pair<Rect, String>>()
         collectNodeText(root, cropRect, collected)
 
-        // Sort top-to-bottom, then left-to-right
         collected.sortWith(compareBy({ it.first.top / 24 }, { it.first.left }))
 
         val deduplicated = mutableListOf<String>()
@@ -472,7 +629,6 @@ class ScannerAccessibilityService : AccessibilityService() {
         if (!bounds.isEmpty && Rect.intersects(bounds, cropRect)) {
             val text = node.text?.toString()?.trim()
             if (!text.isNullOrEmpty()) {
-                // Only include if node center is inside cropRect (avoids partial edge noise)
                 if (!prefs.useFixedRegion || cropRect.contains(bounds.centerX(), bounds.centerY())) {
                     out.add(bounds to text)
                 }
@@ -510,7 +666,7 @@ class ScannerAccessibilityService : AccessibilityService() {
                         moveTo(width * 0.82f, y)
                         lineTo(width * 0.18f, y)
                     }
-                    val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
                     GestureDescription.Builder().addStroke(stroke).build()
                 }
 
@@ -520,18 +676,18 @@ class ScannerAccessibilityService : AccessibilityService() {
                         moveTo(width * 0.18f, y)
                         lineTo(width * 0.82f, y)
                     }
-                    val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
                     GestureDescription.Builder().addStroke(stroke).build()
                 }
 
                 SwipeDirection.BOTTOM_TO_TOP -> {
-                    // Scroll smoothly inside the active scan region (~78% of region height)
-                    // with a 90ms hold at the end to kill fling momentum (no skipped lines!)
+                    // Gentle, controlled scroll (~72% of active region height)
+                    // 480ms drag + 120ms hold at end kills fling so OCR never misses lines
                     val region = prefs.getPixelRegion(width, height)
                     val x = region.centerX().toFloat().coerceIn(width * 0.15f, width * 0.85f)
                     val regionH = region.height().toFloat().coerceAtLeast(height * 0.30f)
-                    val startY = (region.bottom - regionH * 0.08f).coerceIn(height * 0.25f, height * 0.90f)
-                    val scrollDist = regionH * 0.78f
+                    val startY = (region.bottom - regionH * 0.10f).coerceIn(height * 0.25f, height * 0.90f)
+                    val scrollDist = regionH * 0.72f
                     val endY = (startY - scrollDist).coerceAtLeast(height * 0.08f)
 
                     val dragPath = Path().apply {
@@ -542,8 +698,8 @@ class ScannerAccessibilityService : AccessibilityService() {
                         moveTo(x, endY)
                         lineTo(x, endY)
                     }
-                    val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, 240L, true)
-                    val holdStroke = dragStroke.continueStroke(holdPath, 0L, 90L, false)
+                    val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, 480L, true)
+                    val holdStroke = dragStroke.continueStroke(holdPath, 0L, 120L, false)
                     val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
                     val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
 
@@ -651,8 +807,12 @@ class ScannerAccessibilityService : AccessibilityService() {
         listeners.forEach { it.onOverlayVisibilityRequest(hidden) }
     }
 
-    private fun notifyProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {
-        listeners.forEach { it.onScanProgress(isScanning, isPaused, pageCount, message) }
+    private fun notifyProgress(isScanning: Boolean, pageCount: Int, message: String) {
+        listeners.forEach { it.onScanProgress(isScanning, pageCount, message) }
+    }
+
+    private fun notifyManualState(active: Boolean, shotCount: Int, isSaving: Boolean) {
+        listeners.forEach { it.onManualCaptureStateChanged(active, shotCount, isSaving) }
     }
 
     private fun notifyFinished(result: ExportResult?, reason: String) {
@@ -664,6 +824,7 @@ class ScannerAccessibilityService : AccessibilityService() {
         private const val PIXEL_DIFF_TOLERANCE = 8
         private const val END_SIMILARITY_THRESHOLD = 0.985f
         private const val MIN_SCREENSHOT_INTERVAL_MS = 1020L
+        private const val OVERLAY_HIDE_DELAY_MS = 220L
         private const val VERTICAL_NO_SCROLL_TIMEOUT_MS = 3000L
         private const val HORIZONTAL_NO_SWIPE_TIMEOUT_MS = 1200L
 

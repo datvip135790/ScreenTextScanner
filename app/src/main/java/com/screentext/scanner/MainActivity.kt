@@ -124,6 +124,19 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
             }
             FloatingOverlayService.openRegionSelector(this)
         }
+
+        binding.btnStartManualCapture.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(
+                    this,
+                    "Hãy cấp quyền Hiển thị trên ứng dụng khác trước!",
+                    Toast.LENGTH_SHORT
+                ).show()
+                binding.btnGrantOverlay.performClick()
+                return@setOnClickListener
+            }
+            FloatingOverlayService.startManualCapture(this)
+        }
     }
 
     private fun setupSettingsControls() {
@@ -185,7 +198,7 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
             }
 
         // Swipe delay slider
-        binding.sliderDelay.value = prefs.swipeDelayMs.toFloat().coerceIn(200f, 2500f)
+        binding.sliderDelay.value = prefs.swipeDelayMs.toFloat().coerceIn(400f, 2500f)
         binding.tvDelayValue.text = "${prefs.swipeDelayMs} ms"
         binding.sliderDelay.addOnChangeListener { _, value, _ ->
             val ms = value.toLong()

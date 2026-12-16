@@ -56,8 +56,8 @@ class ScannerPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.key).apply()
 
     var swipeDelayMs: Long
-        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 500L).coerceIn(200L, 3000L)
-        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(200L, 3000L)).apply()
+        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 900L).coerceIn(400L, 3000L)
+        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(400L, 3000L)).apply()
 
     var includePageHeaders: Boolean
         get() = prefs.getBoolean(KEY_INCLUDE_PAGE_HEADERS, false)
@@ -91,6 +91,14 @@ class ScannerPrefs(context: Context) {
         if (!useFixedRegion) {
             return Rect(0, 0, screenWidth, screenHeight)
         }
+        return getFixedPixelRegion(screenWidth, screenHeight)
+    }
+
+    /**
+     * Always returns the user-configured fixed frame rect in physical pixels
+     * (used by manual continuous capture mode with the 4 red borders).
+     */
+    fun getFixedPixelRegion(screenWidth: Int, screenHeight: Int): Rect {
         val norm = getNormalizedRegion()
         val left = (norm.left * screenWidth).toInt().coerceIn(0, screenWidth - 1)
         val top = (norm.top * screenHeight).toInt().coerceIn(0, screenHeight - 1)
