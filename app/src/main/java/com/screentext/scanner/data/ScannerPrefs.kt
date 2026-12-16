@@ -60,7 +60,7 @@ class ScannerPrefs(context: Context) {
         set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(400L, 3000L)).apply()
 
     var includePageHeaders: Boolean
-        get() = prefs.getBoolean(KEY_INCLUDE_PAGE_HEADERS, true)
+        get() = prefs.getBoolean(KEY_INCLUDE_PAGE_HEADERS, false)
         set(value) = prefs.edit().putBoolean(KEY_INCLUDE_PAGE_HEADERS, value).apply()
 
     /**
@@ -116,7 +116,7 @@ class ScannerPrefs(context: Context) {
         private const val KEY_SCAN_MODE = "scan_mode"
         private const val KEY_OCR_LANGUAGE = "ocr_language"
         private const val KEY_SWIPE_DELAY_MS = "swipe_delay_ms"
-        private const val KEY_INCLUDE_PAGE_HEADERS = "include_page_headers"
+        private const val KEY_INCLUDE_PAGE_HEADERS = "include_page_headers_v2"
         private const val KEY_REGION_LEFT = "region_left"
         private const val KEY_REGION_TOP = "region_top"
         private const val KEY_REGION_RIGHT = "region_right"

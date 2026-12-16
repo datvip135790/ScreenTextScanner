@@ -44,6 +44,8 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     private var badgeText: TextView? = null
     private var quickMenuView: View? = null
     private var regionOverlay: RegionSelectorOverlay? = null
+    private var lastTapTimeMs: Long = 0L
+    private var pendingSingleTapRunnable: Runnable? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -225,10 +227,40 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             return
         }
 
-        if (accessibility.isScanning) {
-            accessibility.stopScanning("Người dùng đã dừng quét")
-        } else {
+        if (!accessibility.isScanning) {
+            // Idle: single tap starts scanning immediately
+            val modeMsg = if (prefs.useFixedRegion) {
+                "Bắt đầu quét (Vùng cố định) — ấn đúp 2 lần để dừng & lưu file"
+            } else {
+                "Bắt đầu quét (Toàn màn hình) — ấn đúp 2 lần để dừng & lưu file"
+            }
+            Toast.makeText(this, modeMsg, Toast.LENGTH_SHORT).show()
             accessibility.startScanning()
+            return
+        }
+
+        // Scanning or Paused: double-tap stops & saves; single-tap pauses/resumes
+        val now = System.currentTimeMillis()
+        if (now - lastTapTimeMs <= DOUBLE_TAP_WINDOW_MS) {
+            lastTapTimeMs = 0L
+            pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingSingleTapRunnable = null
+            Toast.makeText(this, "Đang dừng & lưu file .txt...", Toast.LENGTH_SHORT).show()
+            accessibility.stopScanning("Đã dừng & lưu file")
+        } else {
+            lastTapTimeMs = now
+            val runnable = Runnable {
+                pendingSingleTapRunnable = null
+                val paused = accessibility.togglePause()
+                val msg = if (paused) {
+                    "Đã tạm dừng — chạm 1 lần để chạy tiếp, ấn đúp 2 lần để dừng & lưu file"
+                } else {
+                    "Tiếp tục quét..."
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+            pendingSingleTapRunnable = runnable
+            mainHandler.postDelayed(runnable, DOUBLE_TAP_WINDOW_MS)
         }
     }
 
@@ -340,12 +372,13 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         }
     }
 
-    override fun onScanProgress(isScanning: Boolean, pageCount: Int, message: String) {
+    override fun onScanProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {
         mainHandler.post {
             if (isScanning) {
-                logoCircle?.background = createCircleBackground(COLOR_SCANNING)
+                val color = if (isPaused) COLOR_PAUSED else COLOR_SCANNING
+                logoCircle?.background = createCircleBackground(color)
                 badgeText?.visibility = View.VISIBLE
-                badgeText?.text = pageCount.toString()
+                badgeText?.text = if (isPaused) "⏸" else pageCount.toString()
             } else {
                 logoCircle?.background = createCircleBackground(COLOR_IDLE)
                 badgeText?.visibility = View.GONE
@@ -411,8 +444,11 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_OPEN_REGION_SELECTOR = "com.screentext.scanner.OPEN_REGION_SELECTOR"
 
+        private const val DOUBLE_TAP_WINDOW_MS = 450L
+
         private val COLOR_IDLE = Color.parseColor("#00897B")
         private val COLOR_SCANNING = Color.parseColor("#E53935")
+        private val COLOR_PAUSED = Color.parseColor("#FB8C00")
 
         @Volatile
         var isRunning: Boolean = false

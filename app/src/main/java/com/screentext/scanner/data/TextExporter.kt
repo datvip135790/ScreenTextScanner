@@ -31,7 +31,7 @@ object TextExporter {
                 sb.append("========== Trang ${index + 1} ==========\n")
                 sb.append(if (trimmed.isNotEmpty()) trimmed else "(Không có chữ)")
             } else if (trimmed.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\n\n")
+                if (sb.isNotEmpty()) sb.append("\n")
                 sb.append(trimmed)
             }
         }

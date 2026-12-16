@@ -30,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -44,7 +45,7 @@ class ScannerAccessibilityService : AccessibilityService() {
 
     interface ScanListener {
         fun onOverlayVisibilityRequest(hidden: Boolean) {}
-        fun onScanProgress(isScanning: Boolean, pageCount: Int, message: String) {}
+        fun onScanProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {}
         fun onScanFinished(result: ExportResult?, reason: String) {}
     }
 
@@ -70,6 +71,13 @@ class ScannerAccessibilityService : AccessibilityService() {
     @Volatile
     var isScanning: Boolean = false
         private set
+
+    @Volatile
+    var isPaused: Boolean = false
+        private set
+
+    @Volatile
+    private var currentPageCount: Int = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -99,18 +107,26 @@ class ScannerAccessibilityService : AccessibilityService() {
     fun startScanning() {
         if (isScanning) return
         isScanning = true
+        isPaused = false
+        currentPageCount = 0
 
         scanJob = serviceScope.launch {
             val pages = mutableListOf<String>()
             var stopReason = "Đã dừng quét"
 
             try {
-                notifyProgress(true, 0, "Bắt đầu quét...")
+                val regionLabel = if (prefs.useFixedRegion) "vùng cố định" else "toàn màn hình"
+                notifyProgress(true, false, 0, "Bắt đầu quét ($regionLabel)...")
                 var previousSignature: IntArray? = null
                 var previousAccessibilityText: String? = null
                 var retryCount = 0
 
                 while (isActive && isScanning) {
+                    while (isActive && isScanning && isPaused) {
+                        delay(150L)
+                    }
+                    if (!isActive || !isScanning) break
+
                     val mode = prefs.scanMode
 
                     if (mode == ScanMode.OCR) {
@@ -170,7 +186,8 @@ class ScannerAccessibilityService : AccessibilityService() {
                         croppedBitmap.recycle()
 
                         pages.add(pageText)
-                        notifyProgress(true, pages.size, "Đã quét trang ${pages.size}")
+                        currentPageCount = pages.size
+                        notifyProgress(true, isPaused, pages.size, "Đã quét trang ${pages.size}")
                     } else {
                         // Accessibility Node Tree Mode
                         val screenSize = getScreenSize()
@@ -192,9 +209,14 @@ class ScannerAccessibilityService : AccessibilityService() {
                         previousAccessibilityText = pageText
 
                         pages.add(pageText)
-                        notifyProgress(true, pages.size, "Đã quét trang ${pages.size}")
+                        currentPageCount = pages.size
+                        notifyProgress(true, isPaused, pages.size, "Đã quét trang ${pages.size}")
                     }
 
+                    if (!isActive || !isScanning) break
+                    while (isActive && isScanning && isPaused) {
+                        delay(150L)
+                    }
                     if (!isActive || !isScanning) break
 
                     // Auto-swipe to next screen
@@ -219,10 +241,11 @@ class ScannerAccessibilityService : AccessibilityService() {
                 stopReason = "Lỗi khi quét: ${e.message ?: "Không rõ"}"
             } finally {
                 isScanning = false
+                isPaused = false
                 notifyOverlayHidden(false)
 
                 val exportResult = if (pages.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
+                    withContext(NonCancellable + Dispatchers.IO) {
                         TextExporter.exportToTxt(
                             context = this@ScannerAccessibilityService,
                             pages = pages,
@@ -233,15 +256,30 @@ class ScannerAccessibilityService : AccessibilityService() {
                     null
                 }
 
-                notifyProgress(false, pages.size, stopReason)
-                notifyFinished(exportResult, stopReason)
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    notifyProgress(false, false, pages.size, stopReason)
+                    notifyFinished(exportResult, stopReason)
+                }
             }
         }
+    }
+
+    fun togglePause(): Boolean {
+        if (!isScanning) return false
+        isPaused = !isPaused
+        val msg = if (isPaused) {
+            "Tạm dừng ở trang $currentPageCount"
+        } else {
+            "Tiếp tục quét từ trang $currentPageCount..."
+        }
+        notifyProgress(true, isPaused, currentPageCount, msg)
+        return isPaused
     }
 
     fun stopScanning(reason: String = "Người dùng đã dừng quét") {
         if (!isScanning) return
         isScanning = false
+        isPaused = false
         scanJob?.cancel(CancellationException(reason))
     }
 
@@ -479,8 +517,8 @@ class ScannerAccessibilityService : AccessibilityService() {
         listeners.forEach { it.onOverlayVisibilityRequest(hidden) }
     }
 
-    private fun notifyProgress(isScanning: Boolean, pageCount: Int, message: String) {
-        listeners.forEach { it.onScanProgress(isScanning, pageCount, message) }
+    private fun notifyProgress(isScanning: Boolean, isPaused: Boolean, pageCount: Int, message: String) {
+        listeners.forEach { it.onScanProgress(isScanning, isPaused, pageCount, message) }
     }
 
     private fun notifyFinished(result: ExportResult?, reason: String) {

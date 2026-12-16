@@ -24,7 +24,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Chạm logo nổi để bắt đầu quét &amp; tự vuốt trang. Chạm lần nữa để dừng và xuất file .txt. Nhấn giữ logo để căn chỉnh vùng quét ngay trên app khác."
+            android:text="Chạm logo nổi để bắt đầu quét &amp; tự vuốt. Khi đang chạy: chạm 1 lần để tạm dừng/tiếp tục, ấn đúp 2 lần để dừng hẳn và lưu file .txt. Nhấn giữ logo để căn chỉnh vùng quét."
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 

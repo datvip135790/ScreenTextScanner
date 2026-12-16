@@ -5,9 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.util.AttributeSet
+import android.util.DisplayMetrics
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import kotlin.math.hypot
 
 /**
@@ -70,33 +73,60 @@ class RegionOverlayView @JvmOverloads constructor(
     fun setNormalizedRegion(rect: RectF) {
         normalizedRect = RectF(rect)
         if (width > 0 && height > 0) {
-            syncPixelRectFromNormalized()
-            invalidate()
+            post {
+                syncPixelRectFromNormalized()
+                invalidate()
+            }
         }
     }
 
     fun getNormalizedRegion(): RectF {
         if (width <= 0 || height <= 0) return RectF(normalizedRect)
+        val (screenW, screenH) = getPhysicalScreenSize()
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val absLeft = loc[0] + pixelRect.left
+        val absTop = loc[1] + pixelRect.top
+        val absRight = loc[0] + pixelRect.right
+        val absBottom = loc[1] + pixelRect.bottom
         return RectF(
-            (pixelRect.left / width).coerceIn(0f, 0.95f),
-            (pixelRect.top / height).coerceIn(0f, 0.95f),
-            (pixelRect.right / width).coerceIn(0.05f, 1f),
-            (pixelRect.bottom / height).coerceIn(0.05f, 1f)
+            (absLeft / screenW).coerceIn(0f, 0.95f),
+            (absTop / screenH).coerceIn(0f, 0.95f),
+            (absRight / screenW).coerceIn(0.05f, 1f),
+            (absBottom / screenH).coerceIn(0.05f, 1f)
         )
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        syncPixelRectFromNormalized()
+        post {
+            syncPixelRectFromNormalized()
+            invalidate()
+        }
     }
 
     private fun syncPixelRectFromNormalized() {
-        pixelRect.set(
-            normalizedRect.left * width,
-            normalizedRect.top * height,
-            normalizedRect.right * width,
-            normalizedRect.bottom * height
-        )
+        val (screenW, screenH) = getPhysicalScreenSize()
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val left = (normalizedRect.left * screenW - loc[0]).coerceIn(0f, (width - minBoxSizePx).coerceAtLeast(0f))
+        val top = (normalizedRect.top * screenH - loc[1]).coerceIn(0f, (height - minBoxSizePx).coerceAtLeast(0f))
+        val right = (normalizedRect.right * screenW - loc[0]).coerceIn(left + minBoxSizePx, width.toFloat())
+        val bottom = (normalizedRect.bottom * screenH - loc[1]).coerceIn(top + minBoxSizePx, height.toFloat())
+        pixelRect.set(left, top, right, bottom)
+    }
+
+    private fun getPhysicalScreenSize(): Pair<Float, Float> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            bounds.width().toFloat() to bounds.height().toFloat()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels.toFloat() to dm.heightPixels.toFloat()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
