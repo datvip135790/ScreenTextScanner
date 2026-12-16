@@ -17,8 +17,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.screentext.scanner.data.ExportResult
+import com.screentext.scanner.data.OcrLanguage
 import com.screentext.scanner.data.ScanMode
 import com.screentext.scanner.data.ScannerPrefs
 import com.screentext.scanner.data.SwipeDirection
@@ -47,8 +50,18 @@ class ScannerAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val recognizer by lazy {
+    private val latinRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+    private val chineseRecognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+
+    private fun getActiveRecognizer(): TextRecognizer {
+        return when (prefs.ocrLanguage) {
+            OcrLanguage.CHINESE -> chineseRecognizer
+            OcrLanguage.LATIN -> latinRecognizer
+        }
     }
 
     private lateinit var prefs: ScannerPrefs
@@ -74,7 +87,8 @@ class ScannerAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         stopScanning("Dịch vụ đã dừng")
-        recognizer.close()
+        latinRecognizer.close()
+        chineseRecognizer.close()
         serviceScope.cancel()
         if (instance === this) {
             instance = null
@@ -296,7 +310,7 @@ class ScannerAccessibilityService : AccessibilityService() {
     private suspend fun runOcrOnBitmap(bitmap: Bitmap): String =
         suspendCancellableCoroutine { cont ->
             val inputImage = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(inputImage)
+            getActiveRecognizer().process(inputImage)
                 .addOnSuccessListener { visionText ->
                     if (cont.isActive) {
                         cont.resume(formatVisionText(visionText))

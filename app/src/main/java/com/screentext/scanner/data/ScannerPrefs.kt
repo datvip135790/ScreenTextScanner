@@ -25,6 +25,16 @@ enum class ScanMode(val key: String, val label: String) {
     }
 }
 
+enum class OcrLanguage(val key: String, val label: String) {
+    CHINESE("chinese", "Tiếng Trung (Trung + Anh / số)"),
+    LATIN("latin", "Tiếng Việt / Latin");
+
+    companion object {
+        fun fromKey(key: String?): OcrLanguage =
+            entries.firstOrNull { it.key == key } ?: CHINESE
+    }
+}
+
 class ScannerPrefs(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,6 +50,10 @@ class ScannerPrefs(context: Context) {
     var scanMode: ScanMode
         get() = ScanMode.fromKey(prefs.getString(KEY_SCAN_MODE, null))
         set(value) = prefs.edit().putString(KEY_SCAN_MODE, value.key).apply()
+
+    var ocrLanguage: OcrLanguage
+        get() = OcrLanguage.fromKey(prefs.getString(KEY_OCR_LANGUAGE, null))
+        set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.key).apply()
 
     var swipeDelayMs: Long
         get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 900L).coerceIn(400L, 3000L)
@@ -100,6 +114,7 @@ class ScannerPrefs(context: Context) {
         private const val KEY_USE_FIXED_REGION = "use_fixed_region"
         private const val KEY_SWIPE_DIRECTION = "swipe_direction"
         private const val KEY_SCAN_MODE = "scan_mode"
+        private const val KEY_OCR_LANGUAGE = "ocr_language"
         private const val KEY_SWIPE_DELAY_MS = "swipe_delay_ms"
         private const val KEY_INCLUDE_PAGE_HEADERS = "include_page_headers"
         private const val KEY_REGION_LEFT = "region_left"

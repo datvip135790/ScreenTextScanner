@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.screentext.scanner.data.ExportResult
+import com.screentext.scanner.data.OcrLanguage
 import com.screentext.scanner.data.ScanMode
 import com.screentext.scanner.data.ScannerPrefs
 import com.screentext.scanner.data.SwipeDirection
@@ -148,6 +149,23 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
+
+        // OCR Language spinner
+        val ocrLanguages = OcrLanguage.entries
+        binding.spinnerOcrLanguage.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            ocrLanguages.map { it.label }
+        )
+        binding.spinnerOcrLanguage.setSelection(ocrLanguages.indexOf(prefs.ocrLanguage))
+        binding.spinnerOcrLanguage.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    prefs.ocrLanguage = ocrLanguages[pos]
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
 
         // Swipe Direction spinner
         val directions = SwipeDirection.entries
