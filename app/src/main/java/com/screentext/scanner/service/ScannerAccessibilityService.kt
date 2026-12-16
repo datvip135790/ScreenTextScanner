@@ -286,7 +286,7 @@ class ScannerAccessibilityService : AccessibilityService() {
     private suspend fun captureScreenBitmapWithRetry(): Bitmap? {
         for (attempt in 0 until 2) {
             notifyOverlayHidden(true)
-            delay(90L)
+            delay(180L)
             val result = takeScreenshotOnce()
             notifyOverlayHidden(false)
 

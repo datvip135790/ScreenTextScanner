@@ -228,13 +228,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         }
 
         if (!accessibility.isScanning) {
-            // Idle: single tap starts scanning immediately
-            val modeMsg = if (prefs.useFixedRegion) {
-                "Bắt đầu quét (Vùng cố định) — ấn đúp 2 lần để dừng & lưu file"
-            } else {
-                "Bắt đầu quét (Toàn màn hình) — ấn đúp 2 lần để dừng & lưu file"
-            }
-            Toast.makeText(this, modeMsg, Toast.LENGTH_SHORT).show()
+            // Idle: single tap starts scanning immediately (no Toast so it never appears in OCR)
             accessibility.startScanning()
             return
         }
@@ -245,19 +239,12 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             lastTapTimeMs = 0L
             pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingSingleTapRunnable = null
-            Toast.makeText(this, "Đang dừng & lưu file .txt...", Toast.LENGTH_SHORT).show()
             accessibility.stopScanning("Đã dừng & lưu file")
         } else {
             lastTapTimeMs = now
             val runnable = Runnable {
                 pendingSingleTapRunnable = null
-                val paused = accessibility.togglePause()
-                val msg = if (paused) {
-                    "Đã tạm dừng — chạm 1 lần để chạy tiếp, ấn đúp 2 lần để dừng & lưu file"
-                } else {
-                    "Tiếp tục quét..."
-                }
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                accessibility.togglePause()
             }
             pendingSingleTapRunnable = runnable
             mainHandler.postDelayed(runnable, DOUBLE_TAP_WINDOW_MS)
@@ -367,8 +354,14 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     }
 
     override fun onOverlayVisibilityRequest(hidden: Boolean) {
-        mainHandler.post {
-            bubbleContainer?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        val applyVisibility = {
+            bubbleContainer?.visibility = if (hidden) View.GONE else View.VISIBLE
+            bubbleContainer?.alpha = if (hidden) 0f else 1f
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyVisibility()
+        } else {
+            mainHandler.post(applyVisibility)
         }
     }
 
@@ -389,13 +382,12 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
 
     override fun onScanFinished(result: ExportResult?, reason: String) {
         mainHandler.post {
-            val toastText = if (result != null) {
-                "$reason\nĐã lưu ${result.pageCount} trang → ${result.publicDisplayPath}"
+            val statusText = if (result != null) {
+                "Đã lưu ${result.pageCount} trang → ${result.publicDisplayPath}"
             } else {
                 "$reason (không có nội dung)"
             }
-            Toast.makeText(this, toastText, Toast.LENGTH_LONG).show()
-            updateNotification(toastText)
+            updateNotification(statusText)
         }
     }
 
