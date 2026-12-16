@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ScreenTextScanner</string>
+    <string name="accessibility_service_label">ScreenTextScanner - Quét chữ &amp; Tự vuốt</string>
+    <string name="accessibility_service_description">Cho phép chụp màn hình, đọc văn bản trong vùng bạn chọn và tự động vuốt sang trang tiếp theo để xuất file .txt.</string>
+</resources>
