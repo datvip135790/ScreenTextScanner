@@ -185,7 +185,7 @@ class MainActivity : AppCompatActivity(), ScannerAccessibilityService.ScanListen
             }
 
         // Swipe delay slider
-        binding.sliderDelay.value = prefs.swipeDelayMs.toFloat().coerceIn(400f, 2500f)
+        binding.sliderDelay.value = prefs.swipeDelayMs.toFloat().coerceIn(200f, 2500f)
         binding.tvDelayValue.text = "${prefs.swipeDelayMs} ms"
         binding.sliderDelay.addOnChangeListener { _, value, _ ->
             val ms = value.toLong()

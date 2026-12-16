@@ -5,9 +5,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 
 enum class SwipeDirection(val key: String, val label: String) {
-    RIGHT_TO_LEFT("right_to_left", "Vuốt sang trang phải (kéo từ phải sang trái)"),
-    LEFT_TO_RIGHT("left_to_right", "Vuốt sang trang trái (kéo từ trái sang phải)"),
-    BOTTOM_TO_TOP("bottom_to_top", "Cuộn xuống dưới (kéo từ dưới lên trên)");
+    RIGHT_TO_LEFT("right_to_left", "Vuốt ngang sang trang phải (kéo phải → trái)"),
+    LEFT_TO_RIGHT("left_to_right", "Vuốt ngang sang trang trái (kéo trái → phải)"),
+    BOTTOM_TO_TOP("bottom_to_top", "Cuộn dọc xuống liên tục (tự lọc dòng trùng)");
 
     companion object {
         fun fromKey(key: String?): SwipeDirection =
@@ -56,8 +56,8 @@ class ScannerPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.key).apply()
 
     var swipeDelayMs: Long
-        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 900L).coerceIn(400L, 3000L)
-        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(400L, 3000L)).apply()
+        get() = prefs.getLong(KEY_SWIPE_DELAY_MS, 500L).coerceIn(200L, 3000L)
+        set(value) = prefs.edit().putLong(KEY_SWIPE_DELAY_MS, value.coerceIn(200L, 3000L)).apply()
 
     var includePageHeaders: Boolean
         get() = prefs.getBoolean(KEY_INCLUDE_PAGE_HEADERS, false)

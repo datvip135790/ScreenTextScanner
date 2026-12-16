@@ -28,6 +28,7 @@ import com.screentext.scanner.MainActivity
 import com.screentext.scanner.R
 import com.screentext.scanner.data.ExportResult
 import com.screentext.scanner.data.ScannerPrefs
+import com.screentext.scanner.data.SwipeDirection
 import com.screentext.scanner.ui.RegionSelectorOverlay
 import kotlin.math.abs
 
@@ -274,6 +275,20 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             openRegionSelector()
         })
 
+        val scrollModeLabel = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
+            "↔️ Chuyển sang Vuốt trang ngang"
+        } else {
+            "↕️ Chuyển sang Cuộn dọc liên tục"
+        }
+        menu.addView(createMenuRow(scrollModeLabel) {
+            prefs.swipeDirection = if (prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP) {
+                SwipeDirection.RIGHT_TO_LEFT
+            } else {
+                SwipeDirection.BOTTOM_TO_TOP
+            }
+            dismissQuickMenu()
+        })
+
         val toggleLabel = if (prefs.useFixedRegion) {
             "🔲 Chuyển sang Toàn màn hình"
         } else {
@@ -281,12 +296,6 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
         }
         menu.addView(createMenuRow(toggleLabel) {
             prefs.useFixedRegion = !prefs.useFixedRegion
-            val msg = if (prefs.useFixedRegion) {
-                "Đã bật: ${prefs.getRegionSummary()}"
-            } else {
-                "Đã chuyển sang quét toàn màn hình"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             dismissQuickMenu()
         })
 

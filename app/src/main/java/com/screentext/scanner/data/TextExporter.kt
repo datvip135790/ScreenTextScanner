@@ -38,6 +38,83 @@ object TextExporter {
         return sb.toString()
     }
 
+    /**
+     * Merges a newly scanned vertical-scroll screen into accumulated lines,
+     * removing overlapping boundary lines from the bottom of the previous screen.
+     */
+    fun mergeVerticalPageLines(accumulated: MutableList<String>, newPageText: String) {
+        val newLines = newPageText
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (newLines.isEmpty()) return
+
+        if (accumulated.isEmpty()) {
+            accumulated.addAll(newLines)
+            return
+        }
+
+        val maxOverlap = minOf(12, accumulated.size, newLines.size)
+
+        // 1. Try matching suffix of accumulated with prefix of newLines (starting at index 0 or 1)
+        for (startOffset in 0..minOf(1, newLines.size - 1)) {
+            val remainingNew = newLines.size - startOffset
+            val limit = minOf(maxOverlap, remainingNew)
+            for (k in limit downTo 1) {
+                var matched = true
+                for (i in 0 until k) {
+                    val prevLine = accumulated[accumulated.size - k + i]
+                    val nextLine = newLines[startOffset + i]
+                    if (!linesSimilar(prevLine, nextLine)) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) {
+                    for (j in (startOffset + k) until newLines.size) {
+                        accumulated.add(newLines[j])
+                    }
+                    return
+                }
+            }
+        }
+
+        // 2. Fallback: if no multi-line overlap found, append all lines
+        accumulated.addAll(newLines)
+    }
+
+    private fun linesSimilar(a: String, b: String): Boolean {
+        val na = normalizeForCompare(a)
+        val nb = normalizeForCompare(b)
+        if (na.isEmpty() || nb.isEmpty()) return false
+        if (na == nb) return true
+        if (na.length >= 4 && nb.length >= 4 && (na.contains(nb) || nb.contains(na))) {
+            return true
+        }
+        val maxLen = maxOf(na.length, nb.length)
+        val dist = levenshteinDistance(na, nb)
+        return (maxLen - dist).toFloat() / maxLen.toFloat() >= 0.80f
+    }
+
+    private fun normalizeForCompare(s: String): String {
+        return s.replace(Regex("[\\s\\p{P}]+"), "").lowercase(Locale.ROOT)
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[b.length]
+    }
+
     fun exportToTxt(
         context: Context,
         pages: List<String>,

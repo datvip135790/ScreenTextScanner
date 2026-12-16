@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -112,6 +113,8 @@ class ScannerAccessibilityService : AccessibilityService() {
 
         scanJob = serviceScope.launch {
             val pages = mutableListOf<String>()
+            val verticalMergedLines = mutableListOf<String>()
+            val isVerticalScroll = prefs.swipeDirection == SwipeDirection.BOTTOM_TO_TOP
             var stopReason = "Đã dừng quét"
 
             try {
@@ -119,7 +122,8 @@ class ScannerAccessibilityService : AccessibilityService() {
                 notifyProgress(true, false, 0, "Bắt đầu quét ($regionLabel)...")
                 var previousSignature: IntArray? = null
                 var previousAccessibilityText: String? = null
-                var retryCount = 0
+                var unchangedSinceMs: Long? = null
+                var lastScreenshotStartMs = 0L
 
                 while (isActive && isScanning) {
                     while (isActive && isScanning && isPaused) {
@@ -128,8 +132,20 @@ class ScannerAccessibilityService : AccessibilityService() {
                     if (!isActive || !isScanning) break
 
                     val mode = prefs.scanMode
+                    val direction = prefs.swipeDirection
 
                     if (mode == ScanMode.OCR) {
+                        // Respect Android 11+ ~1000ms screenshot interval without wasting extra time
+                        if (lastScreenshotStartMs > 0L) {
+                            val elapsedSinceCapture = System.currentTimeMillis() - lastScreenshotStartMs
+                            val waitNeeded = MIN_SCREENSHOT_INTERVAL_MS - elapsedSinceCapture
+                            if (waitNeeded > 0L) {
+                                delay(waitNeeded)
+                            }
+                        }
+                        if (!isActive || !isScanning) break
+
+                        lastScreenshotStartMs = System.currentTimeMillis()
                         val fullBitmap = captureScreenBitmapWithRetry()
                         if (fullBitmap == null) {
                             stopReason = "Không thể chụp màn hình (hãy thử lại)"
@@ -162,32 +178,76 @@ class ScannerAccessibilityService : AccessibilityService() {
                             fullBitmap.recycle()
                         }
 
-                        // Detect if screen didn't change after swipe
+                        // Detect if screen didn't move after swipe/scroll
                         if (previousSignature != null) {
                             val similarity = computeSimilarity(previousSignature, currentSignature)
                             if (similarity >= END_SIMILARITY_THRESHOLD) {
                                 croppedBitmap.recycle()
-                                if (retryCount < 1) {
-                                    // Wait a moment in case page animation was still settling
-                                    retryCount++
-                                    delay(550L)
-                                    continue
+                                val now = System.currentTimeMillis()
+                                val firstUnchanged = unchangedSinceMs ?: now
+                                unchangedSinceMs = firstUnchanged
+                                val stuckElapsed = now - firstUnchanged
+
+                                val timeoutMs = if (direction == SwipeDirection.BOTTOM_TO_TOP) {
+                                    VERTICAL_NO_SCROLL_TIMEOUT_MS
                                 } else {
-                                    stopReason = "Đã đến trang cuối (không thể vuốt tiếp)"
+                                    HORIZONTAL_NO_SWIPE_TIMEOUT_MS
+                                }
+
+                                if (stuckElapsed >= timeoutMs) {
+                                    stopReason = if (direction == SwipeDirection.BOTTOM_TO_TOP) {
+                                        "Đã đến cuối trang (không cuộn được trong 3s)"
+                                    } else {
+                                        "Đã đến trang cuối (không thể vuốt tiếp)"
+                                    }
                                     break
+                                } else {
+                                    // Retry scrolling in case content was still loading
+                                    performSwipe(direction)
+                                    delay(350L)
+                                    continue
                                 }
                             }
                         }
 
-                        retryCount = 0
+                        unchangedSinceMs = null
                         previousSignature = currentSignature
 
-                        val pageText = runOcrOnBitmap(croppedBitmap)
-                        croppedBitmap.recycle()
+                        // Run OCR in parallel while performing the next scroll/swipe for maximum speed!
+                        val ocrDeferred = async(Dispatchers.Default) {
+                            try {
+                                runOcrOnBitmap(croppedBitmap)
+                            } finally {
+                                croppedBitmap.recycle()
+                            }
+                        }
 
-                        pages.add(pageText)
-                        currentPageCount = pages.size
-                        notifyProgress(true, isPaused, pages.size, "Đã quét trang ${pages.size}")
+                        // Check pause before swiping
+                        while (isActive && isScanning && isPaused) {
+                            delay(150L)
+                        }
+                        if (!isActive || !isScanning) {
+                            val lastPageText = ocrDeferred.await()
+                            appendPageText(pages, verticalMergedLines, lastPageText, isVerticalScroll)
+                            break
+                        }
+
+                        // Perform swipe/scroll immediately while OCR is running
+                        val swiped = performSwipe(direction)
+
+                        // Collect OCR result (usually already finished by now)
+                        val pageText = ocrDeferred.await()
+                        appendPageText(pages, verticalMergedLines, pageText, isVerticalScroll)
+                        currentPageCount++
+                        notifyProgress(true, isPaused, currentPageCount, "Đã quét màn $currentPageCount")
+
+                        if (!swiped) {
+                            stopReason = "Không thể thực hiện thao tác cuộn/vuốt"
+                            break
+                        }
+
+                        // Wait user-configured settle delay after swipe animation
+                        delay(prefs.swipeDelayMs)
                     } else {
                         // Accessibility Node Tree Mode
                         val screenSize = getScreenSize()
@@ -195,45 +255,44 @@ class ScannerAccessibilityService : AccessibilityService() {
                         val pageText = extractAccessibilityText(cropRect)
 
                         if (previousAccessibilityText != null && pageText == previousAccessibilityText) {
-                            if (retryCount < 1) {
-                                retryCount++
-                                delay(550L)
-                                continue
+                            val now = System.currentTimeMillis()
+                            val firstUnchanged = unchangedSinceMs ?: now
+                            unchangedSinceMs = firstUnchanged
+                            val timeoutMs = if (direction == SwipeDirection.BOTTOM_TO_TOP) {
+                                VERTICAL_NO_SCROLL_TIMEOUT_MS
                             } else {
-                                stopReason = "Đã đến trang cuối (không thể vuốt tiếp)"
+                                HORIZONTAL_NO_SWIPE_TIMEOUT_MS
+                            }
+                            if (now - firstUnchanged >= timeoutMs) {
+                                stopReason = "Đã đến cuối trang (không thể cuộn tiếp)"
                                 break
+                            } else {
+                                performSwipe(direction)
+                                delay(400L)
+                                continue
                             }
                         }
 
-                        retryCount = 0
+                        unchangedSinceMs = null
                         previousAccessibilityText = pageText
 
-                        pages.add(pageText)
-                        currentPageCount = pages.size
-                        notifyProgress(true, isPaused, pages.size, "Đã quét trang ${pages.size}")
-                    }
+                        appendPageText(pages, verticalMergedLines, pageText, isVerticalScroll)
+                        currentPageCount++
+                        notifyProgress(true, isPaused, currentPageCount, "Đã quét màn $currentPageCount")
 
-                    if (!isActive || !isScanning) break
-                    while (isActive && isScanning && isPaused) {
-                        delay(150L)
-                    }
-                    if (!isActive || !isScanning) break
+                        if (!isActive || !isScanning) break
+                        while (isActive && isScanning && isPaused) {
+                            delay(150L)
+                        }
+                        if (!isActive || !isScanning) break
 
-                    // Auto-swipe to next screen
-                    val swiped = performSwipe(prefs.swipeDirection)
-                    if (!swiped) {
-                        stopReason = "Không thể thực hiện thao tác vuốt"
-                        break
+                        val swiped = performSwipe(direction)
+                        if (!swiped) {
+                            stopReason = "Không thể thực hiện thao tác cuộn/vuốt"
+                            break
+                        }
+                        delay(prefs.swipeDelayMs)
                     }
-
-                    // Wait for page animation to settle
-                    // Note: Android 11+ rate-limits takeScreenshot to ~1/sec, so ensure >= 950ms in OCR mode
-                    val delayMs = if (mode == ScanMode.OCR) {
-                        maxOf(prefs.swipeDelayMs, 950L)
-                    } else {
-                        prefs.swipeDelayMs
-                    }
-                    delay(delayMs)
                 }
             } catch (_: CancellationException) {
                 stopReason = "Người dùng đã dừng quét"
@@ -244,11 +303,21 @@ class ScannerAccessibilityService : AccessibilityService() {
                 isPaused = false
                 notifyOverlayHidden(false)
 
-                val exportResult = if (pages.isNotEmpty()) {
+                val finalPages = if (isVerticalScroll && !prefs.includePageHeaders) {
+                    if (verticalMergedLines.isNotEmpty()) {
+                        listOf(verticalMergedLines.joinToString("\n"))
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    pages
+                }
+
+                val exportResult = if (finalPages.isNotEmpty()) {
                     withContext(NonCancellable + Dispatchers.IO) {
                         TextExporter.exportToTxt(
                             context = this@ScannerAccessibilityService,
-                            pages = pages,
+                            pages = finalPages,
                             includePageHeaders = prefs.includePageHeaders
                         )
                     }
@@ -257,7 +326,7 @@ class ScannerAccessibilityService : AccessibilityService() {
                 }
 
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    notifyProgress(false, false, pages.size, stopReason)
+                    notifyProgress(false, false, currentPageCount, stopReason)
                     notifyFinished(exportResult, stopReason)
                 }
             }
@@ -418,31 +487,96 @@ class ScannerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun appendPageText(
+        pages: MutableList<String>,
+        verticalMergedLines: MutableList<String>,
+        pageText: String,
+        isVerticalScroll: Boolean
+    ) {
+        pages.add(pageText)
+        if (isVerticalScroll) {
+            TextExporter.mergeVerticalPageLines(verticalMergedLines, pageText)
+        }
+    }
+
     private suspend fun performSwipe(direction: SwipeDirection): Boolean =
         suspendCancellableCoroutine { cont ->
             val (width, height) = getScreenSize()
-            val path = Path()
 
-            when (direction) {
+            val gesture = when (direction) {
                 SwipeDirection.RIGHT_TO_LEFT -> {
                     val y = height * 0.50f
-                    path.moveTo(width * 0.82f, y)
-                    path.lineTo(width * 0.18f, y)
+                    val path = Path().apply {
+                        moveTo(width * 0.82f, y)
+                        lineTo(width * 0.18f, y)
+                    }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+                    GestureDescription.Builder().addStroke(stroke).build()
                 }
+
                 SwipeDirection.LEFT_TO_RIGHT -> {
                     val y = height * 0.50f
-                    path.moveTo(width * 0.18f, y)
-                    path.lineTo(width * 0.82f, y)
+                    val path = Path().apply {
+                        moveTo(width * 0.18f, y)
+                        lineTo(width * 0.82f, y)
+                    }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+                    GestureDescription.Builder().addStroke(stroke).build()
                 }
+
                 SwipeDirection.BOTTOM_TO_TOP -> {
-                    val x = width * 0.50f
-                    path.moveTo(x, height * 0.78f)
-                    path.lineTo(x, height * 0.22f)
+                    // Scroll smoothly inside the active scan region (~78% of region height)
+                    // with a 90ms hold at the end to kill fling momentum (no skipped lines!)
+                    val region = prefs.getPixelRegion(width, height)
+                    val x = region.centerX().toFloat().coerceIn(width * 0.15f, width * 0.85f)
+                    val regionH = region.height().toFloat().coerceAtLeast(height * 0.30f)
+                    val startY = (region.bottom - regionH * 0.08f).coerceIn(height * 0.25f, height * 0.90f)
+                    val scrollDist = regionH * 0.78f
+                    val endY = (startY - scrollDist).coerceAtLeast(height * 0.08f)
+
+                    val dragPath = Path().apply {
+                        moveTo(x, startY)
+                        lineTo(x, endY)
+                    }
+                    val holdPath = Path().apply {
+                        moveTo(x, endY)
+                        lineTo(x, endY)
+                    }
+                    val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, 240L, true)
+                    val holdStroke = dragStroke.continueStroke(holdPath, 0L, 90L, false)
+                    val dragGesture = GestureDescription.Builder().addStroke(dragStroke).build()
+                    val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
+
+                    val dispatched = dispatchGesture(
+                        dragGesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                val holdDispatched = dispatchGesture(
+                                    holdGesture,
+                                    object : GestureResultCallback() {
+                                        override fun onCompleted(g: GestureDescription?) {
+                                            if (cont.isActive) cont.resume(true)
+                                        }
+
+                                        override fun onCancelled(g: GestureDescription?) {
+                                            if (cont.isActive) cont.resume(false)
+                                        }
+                                    },
+                                    mainHandler
+                                )
+                                if (!holdDispatched && cont.isActive) cont.resume(false)
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        mainHandler
+                    )
+                    if (!dispatched && cont.isActive) cont.resume(false)
+                    return@suspendCancellableCoroutine
                 }
             }
-
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
             val dispatched = dispatchGesture(
                 gesture,
@@ -529,6 +663,9 @@ class ScannerAccessibilityService : AccessibilityService() {
         private const val SIGNATURE_SIZE = 32
         private const val PIXEL_DIFF_TOLERANCE = 8
         private const val END_SIMILARITY_THRESHOLD = 0.985f
+        private const val MIN_SCREENSHOT_INTERVAL_MS = 1020L
+        private const val VERTICAL_NO_SCROLL_TIMEOUT_MS = 3000L
+        private const val HORIZONTAL_NO_SWIPE_TIMEOUT_MS = 1200L
 
         @Volatile
         var instance: ScannerAccessibilityService? = null

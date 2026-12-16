@@ -252,7 +252,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:stepSize="100"
-                    android:valueFrom="400"
+                    android:valueFrom="200"
                     android:valueTo="2500" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
