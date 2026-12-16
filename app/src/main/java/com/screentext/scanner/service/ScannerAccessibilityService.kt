@@ -108,10 +108,8 @@ class ScannerAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event != null &&
-            isManualCaptureMode &&
-            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-        ) {
+        if (event == null) return false
+        if (isManualCaptureMode && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 finishManualCaptureMode()
             }

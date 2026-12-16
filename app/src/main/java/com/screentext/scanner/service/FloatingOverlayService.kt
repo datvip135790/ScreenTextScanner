@@ -417,7 +417,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
     }
 
     override fun onOverlayVisibilityRequest(hidden: Boolean) {
-        val applyVisibility = {
+        val applyVisibility = Runnable {
             if (hidden) {
                 bubbleContainer?.visibility = View.GONE
                 bubbleContainer?.alpha = 0f
@@ -431,7 +431,7 @@ class FloatingOverlayService : Service(), ScannerAccessibilityService.ScanListen
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            applyVisibility()
+            applyVisibility.run()
         } else {
             mainHandler.post(applyVisibility)
         }
